@@ -19,7 +19,7 @@ from fastapi.responses import Response
 from starlette.datastructures import UploadFile
 from starlette.requests import ClientDisconnect
 
-__version__ = "1.8.4"
+__version__ = "1.8.5"
 PROJECT_ID = os.environ["PROJECT_ID"]
 # Private clusters never contact Burla's servers: the head minted
 # CLUSTER_ID_TOKEN locally and the backend has no user list for this cluster,
@@ -189,14 +189,16 @@ SELF["reserved_for_job"] = RESERVED_FOR_JOB
 python_logging.getLogger("uvicorn.access").addFilter(ResultsEndpointFilter())
 
 
-async def refresh_authorized_users(*, allow_cached_on_error: bool) -> bool:
-    """Refresh node auth without discarding a last-known-good user list."""
+async def refresh_authorized_users() -> bool:
+    """
+    Returns False, keeping the last-known user list, when the backend is unreachable.
+    Raises only when the backend rejects this cluster's token.
+    """
     if BURLA_PRIVATE:
         return True
     async with SELF["authorized_users_refresh_lock"]:
         headers = {"Authorization": f"Bearer {CLUSTER_ID_TOKEN}"}
         url = f"{BURLA_BACKEND_URL}/v1/clusters/{PROJECT_ID}/users"
-        last_error = None
         for attempt in range(AUTHORIZED_USERS_REFRESH_ATTEMPTS):
             try:
                 timeout = aiohttp.ClientTimeout(
@@ -213,19 +215,13 @@ async def refresh_authorized_users(*, allow_cached_on_error: bool) -> bool:
                     raise RuntimeError(
                         f"Backend rejected authorized-user refresh with HTTP {error.status}."
                     ) from error
-                last_error = error
-            except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as error:
-                last_error = error
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+                pass
 
             if attempt < AUTHORIZED_USERS_REFRESH_ATTEMPTS - 1:
                 delay = 0.2 * (2**attempt)
                 await asyncio.sleep(delay * random.uniform(0.8, 1.2))
-
-        if allow_cached_on_error and SELF["authorized_users"]:
-            return False
-        raise RuntimeError(
-            "Unable to refresh authorized users from the Burla backend."
-        ) from last_error
+        return False
 
 
 async def get_request_json(request: Request):
@@ -854,7 +850,7 @@ async def validate_requests(request: Request, call_next):
 
     if invalid_headers:
         try:
-            refreshed = await refresh_authorized_users(allow_cached_on_error=True)
+            refreshed = await refresh_authorized_users()
         except RuntimeError:
             refreshed = False
         if not refreshed:

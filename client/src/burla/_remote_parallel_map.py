@@ -554,7 +554,7 @@ async def _execute_job(
                 return
 
             booting_nodes_all_failed = booting_nodes and all(
-                node.state == "FAILED" for node in booting_nodes
+                node.failed_to_boot for node in booting_nodes
             )
             no_node_started_work = all(
                 node.state in ("FAILED", "REMOVED", "BOOTING") for node in nodes

@@ -685,13 +685,23 @@ async def job_reaper_loop(logger=None):
                     and node_is_fresh(node, now)
                     for node in NODES.values()
                 )
+                # A grow job's nodes can spend minutes waiting on cloud
+                # capacity before they push anything; their boot is bounded
+                # by Node.start's timeout and the node reaper, not this one.
+                nodes_joining_job = any(
+                    node.get("status") in ("BOOTING", "READY")
+                    and node.get("reserved_for_job") == job_id
+                    for node in NODES.values()
+                )
                 n_results = sum(
                     p.get("current_num_results", 0) for p in assigned.values()
                 )
                 n_inputs = job.get("n_inputs") or 0
                 all_results_in = n_inputs > 0 and n_results >= n_inputs
                 dead = (
-                    now - last_push > REAPER_JOB_SILENCE_SEC and not fresh_nodes_on_job
+                    now - last_push > REAPER_JOB_SILENCE_SEC
+                    and not fresh_nodes_on_job
+                    and not nodes_joining_job
                 )
                 if dead:
                     completed = job.get("client_has_all_results") or (

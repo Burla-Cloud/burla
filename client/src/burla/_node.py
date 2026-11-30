@@ -310,6 +310,7 @@ class Node:
         self.started_booting_at = time()
         self.auth_headers = get_auth_headers()
         self.removed_reason = ""
+        self.failed_to_boot = False
         # Mid-job replacement nodes are opportunistic extras: one failing to
         # boot must not fail the job like a node promised at job start does.
         self.late_join = False
@@ -739,11 +740,13 @@ class Node:
                         break
                     await asyncio.sleep(random.uniform(2, 6))
             if self.state != "READY":
-                if self.late_join and self.state == "FAILED":
-                    # It never held the job or any inputs, so losing it is
-                    # harmless; the job keeps running on the other nodes.
+                if self.state in ("FAILED", "DELETED"):
+                    # It never received work, so losing it is harmless: its
+                    # input share moves to the nodes that did boot, and with
+                    # grow=True the head keeps booting machines in its place.
+                    self.failed_to_boot = True
                     self.state = "REMOVED"
-                    self.removed_reason = "replacement node failed to boot"
+                    self.removed_reason = "failed to boot"
                 return
 
         install_poll_task = None

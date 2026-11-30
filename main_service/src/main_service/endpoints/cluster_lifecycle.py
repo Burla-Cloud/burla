@@ -5,13 +5,14 @@ import os
 import shutil
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from time import time
+from threading import Thread
+from time import sleep, time
 
 import requests
 from fastapi import APIRouter, Depends, HTTPException, Request
 from main_service.helpers import Logger, log_telemetry
 from main_service.node import Container, Node
-from main_service.providers import InstanceDeletedMidBoot, get_provider
+from main_service.providers import InstanceDeletedMidBoot, NoCapacity, get_provider
 from main_service.transport_tls import CA_CERT_PATH
 
 from main_service import (
@@ -39,6 +40,7 @@ LOCAL_DEV_MAX_GROW_CPUS = 4
 # regardless of the cluster-config value, so a burst-scaled job doesn't leave
 # expensive hardware sitting idle long after the job finishes.
 GROW_INACTIVITY_SHUTDOWN_TIME_SEC = 60
+GROW_CAPACITY_RETRY_SEC = 30
 
 
 def _remove_local_dev_cluster_containers():
@@ -235,6 +237,23 @@ def set_local_dev_node_quantity(quantity: int):
     return {"quantity": quantity}
 
 
+def _retry_grow_node_while_job_runs(job_id: str, node_start_kwargs: dict):
+    """The cloud had no capacity for one of a grow=True job's nodes. Keep
+    booting a fresh node in its place until one starts or the job ends; the
+    client picks it up mid-job like any replacement node. It covers the failed
+    node's slots, which were already charged to the job's grow budget."""
+    while True:
+        sleep(GROW_CAPACITY_RETRY_SEC)
+        job = cluster_state.get_job(job_id)
+        if not job or job.get("status") != "RUNNING":
+            return
+        try:
+            Node.start(**{**node_start_kwargs, "instance_name": None})
+            return
+        except NoCapacity:
+            continue
+
+
 def _start_nodes(
     logger: Logger,
     config: dict,
@@ -260,6 +279,16 @@ def _start_nodes(
             return Node.start(**node_start_kwargs).instance_name
         except InstanceDeletedMidBoot:
             return None
+        except NoCapacity:
+            job = cluster_state.get_job(reserved_for_job) if reserved_for_job else None
+            if job and job.get("grow"):
+                retry = Thread(
+                    target=_retry_grow_node_while_job_runs,
+                    args=(reserved_for_job, node_start_kwargs),
+                    daemon=True,
+                )
+                retry.start()
+            raise
 
     for node_spec in config["Nodes"]:
         quantity = node_spec["quantity"] if n_nodes_to_add is None else n_nodes_to_add

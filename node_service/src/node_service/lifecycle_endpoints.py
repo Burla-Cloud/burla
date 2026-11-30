@@ -295,12 +295,11 @@ async def reboot_containers(
         if new_container_config:
             SELF["current_container_config"] = new_container_config
 
-        refreshed_users = await refresh_authorized_users(
-            allow_cached_on_error=bool(authorized_users)
-        )
-        if not refreshed_users:
+        # A node the client can't authenticate yet answers its job assignment
+        # with 503, which only drops this node, while failing boot fails the job.
+        if not await refresh_authorized_users():
             await logger.log(
-                "Backend auth refresh unavailable; using cached authorized users.",
+                "Burla backend unreachable; authorized users will be re-fetched on the first client request.",
                 severity="WARNING",
             )
 
